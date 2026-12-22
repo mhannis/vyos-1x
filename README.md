@@ -1,7 +1,9 @@
 # Edge configuration integration
 
-This private companion to [vyos-build](https://github.com/mhannis/vyos-build) owns the Edge profiles, systemd drop-ins, and native Go feed client and tests. The official vyos-1x package comes from the signed ISO. Its pinned version is 999.0-15619-g91f53e9df. No stock CLI files are replaced. The optional upstream remote is https://github.com/vyos/vyos-1x.
+This downstream companion to [vyos-edge-build](https://github.com/mhannis/vyos-edge-build) owns the Edge profiles, systemd drop-ins, and native Go feed client and tests. The official vyos-1x package comes from the signed ISO. Its pinned version is 999.0-15619-g91f53e9df. No stock CLI files are replaced. The optional upstream remote is https://github.com/vyos/vyos-1x.
 
 The 680 and 3400 directories select QAT, receive placement, outbound worker and IPv4 MSS settings. The identity, role, local accepted and candidate lists, and configuration must already be present on the intended lab router. Never commit those files here.
 
 After review, use the import script in the sibling builder checkout to refresh the tracked snapshot. Change the image version and qualify both outputs before accepting new hashes. A push here alone cannot publish an ISO. Build jobs have no credentials to read another repository.
+
+These are experimental Edge 680 and Edge 3400 package sources, not a complete clone of the VyOS CLI. The deployment uses model-specific PCI locations, an identity check and dedicated QAT VFs. UIO does not provide VFIO DMA isolation. Dynamic deny pages can be unavailable at startup or after an ACL edit. Use isolated hardware only. OpenAI Codex assisted with implementation and testing.
