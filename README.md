@@ -9,3 +9,7 @@ After review, use the import script in the sibling builder checkout to refresh t
 These are experimental Edge 680 and Edge 3400 package sources, not a complete clone of the VyOS CLI. The deployment uses model-specific PCI locations, an identity check and dedicated QAT VFs. UIO does not provide VFIO DMA isolation. The managed LAN binds its feed during ACL application. Other interfaces and arbitrary chains remain outside this integration. Use isolated hardware only. OpenAI Codex assisted with implementation and testing.
 
 R6 ships the [3400 WAN setting](edge/3400/wan.cli) as a VyOS configuration command. It applies only to the prepared three-queue eth5 profile with sufficient hugepages. Commit and save the command once, then confirm 8,192 RX descriptors per queue. A VPP restart can interrupt tunnels. Verify IPsec bindings and management afterwards. No persistent script reapplies or overrides the saved setting.
+
+## R8 QAT profile
+
+Requires the matching [driver and guard](https://github.com/mhannis/vyos-edge-build/tree/main/driver) in the R8 package. Both service profiles mount the test DPDK plugin inside the VPP service and check the raw API and guard at startup. The physical function stays on the Intel host driver. Keep unused VFs unbound and UIO access restricted. Do not apply these units independently of the image.
