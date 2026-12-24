@@ -1,5 +1,7 @@
 # Edge configuration integration
 
+**R16 configuration reference** - [Saved 680 and 3400 tuning excerpts](docs/r16/README.md) and the [R16 tuning guide](https://github.com/mhannis/vyos-edge-build/blob/main/TUNING.md). These examples are separate from the packaged profiles below.
+
 This downstream companion to [vyos-edge-build](https://github.com/mhannis/vyos-edge-build) owns the Edge profiles, systemd drop-ins, and native Go feed client and tests. The official vyos-1x package comes from the signed ISO. Its pinned version is 999.0-15619-g91f53e9df. R5 applies two reviewed diffs to the pinned VyOS ACL and image installation commands during ISO assembly. The optional upstream remote is https://github.com/vyos/vyos-1x.
 
 The 680 and 3400 directories select QAT, receive placement, outbound worker and IPv4 MSS settings. The identity, role, local accepted and candidate lists, and configuration must already be present on the intended lab router. Never commit those files here.
