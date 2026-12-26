@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare RAM-based shutdown for the installed VyOS overlay
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/vyos/overlay-shutdown/prepare
+RemainAfterExit=yes

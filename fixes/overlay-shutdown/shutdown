@@ -1,0 +1,10 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# PID 1 after the pivot. Break the mount hierarchy cycle before systemd
+# retries unmounts, loop teardown, sync and the original shutdown action.
+echo "VyOS overlay pivot" >/dev/console
+if /bin/busybox grep -q ' /oldroot/run/live/persistence ' /proc/self/mountinfo; then
+    /bin/busybox mount -o move /oldroot/run/live/persistence /backing ||
+        echo "VyOS overlay move failed" >/dev/console
+fi
+exec /usr/lib/systemd/systemd-shutdown "$@"

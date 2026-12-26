@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only defer the live mount that actually owns this installed root.
+set -eu
+grep -Eq '^[^ ]+ / overlay [^ ]*,upperdir=/run/live/persistence/boot/[^/,]+/rw,' /proc/mounts || exit 0
+grep -Eq '^/dev/[a-zA-Z0-9]+ /run/live/persistence ext4 ' /proc/mounts || exit 0
+d=$1/run-live-persistence.mount.d
+mkdir -p "$d" "$1/sysinit.target.wants"
+printf '%s\n' '[Unit]' 'DefaultDependencies=no' >"$d/50-vyos-root.conf"
+ln -s /usr/lib/systemd/system/vyos-overlay-shutdown.service "$1/sysinit.target.wants/"

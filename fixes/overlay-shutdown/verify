@@ -1,0 +1,13 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+read -r disk loop </devices || exit 1
+if [ -z "$disk" ] || [ -z "$loop" ] || [ ! -d /sys/fs/ext4 ] || [ ! -d /sys/block ] ||
+   ! /bin/busybox awk '$5 ~ /^\/(oldroot|backing)(\/|$)/ {busy=1}
+       END {exit (NR == 0 || busy)}' /proc/self/mountinfo ||
+   [ -e "/sys/block/$loop/loop/backing_file" ] ||
+   [ -d "/sys/fs/ext4/$disk" ]; then
+    echo "VyOS overlay teardown incomplete" >/dev/console
+    /bin/busybox awk '$5 ~ /^\/(oldroot|backing)/ {print $5}' /proc/self/mountinfo >/dev/console
+    exit 1
+fi
+echo "VyOS overlay clean: root released, loop detached, ext4 closed" >/dev/console

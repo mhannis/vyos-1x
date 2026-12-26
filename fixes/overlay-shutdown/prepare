@@ -1,0 +1,43 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Stage the distribution shutdown manager and its exact runtime dependencies.
+set -euo pipefail
+export LC_ALL=C
+umask 077
+cd /
+dir=/run/initramfs
+src=/usr/libexec/vyos/overlay-shutdown
+[[ ! -L $dir && ! -e $dir/shutdown ]]
+if mountpoint -q "$dir"; then exit 1; fi
+[[ $(findmnt -rn -o FSTYPE -T /run) == tmpfs ]]
+device=$(findmnt -rn -o SOURCE -M /run/live/persistence -t ext4)
+[[ $device =~ ^/dev/[a-zA-Z0-9]+$ ]]
+loop=$(findmnt -rn -o SOURCE -t squashfs | grep -E '^/dev/loop[0-9]+$' | sort -u)
+[[ $loop =~ ^/dev/loop[0-9]+$ ]]
+[[ -d /sys/fs/ext4/${device##*/} && -s /sys/block/${loop##*/}/loop/backing_file ]]
+[[ -d $dir ]] || mkdir -m 0700 "$dir"
+[[ $(stat -c '%u:%a' "$dir") == 0:700 ]]
+[[ -z $(ls -A "$dir") ]]
+mount -t tmpfs -o mode=0700,size=32M,nosuid,nodev,exec vyos-shutdown "$dir"
+stage=$dir
+trap 'umount "$dir"' EXIT
+mkdir -p "$stage"/{etc,oldroot,backing,dev,proc,sys,run,lib/systemd/system-shutdown}
+manager=/usr/lib/systemd/systemd-shutdown
+loader=/lib64/ld-linux-x86-64.so.2
+for bin in /bin/busybox "$manager"; do
+    libs=$("$loader" --list "$bin")
+    cp -L --parents "$bin" "$loader" "$stage"
+    while read -r lib; do
+        cp -L --parents "$lib" "$stage"
+    done < <(awk '$2=="=>" && $3 ~ /^\// {print $3}' <<<"$libs")
+    chroot "$stage" "$loader" --list "$bin" >/dev/null
+done
+printf 'ID=vyos\n' >"$stage/etc/initrd-release"
+printf '%s %s\n' "${device##*/}" "${loop##*/}" >"$stage/devices"
+install -m 0755 "$src/shutdown" "$stage/shutdown.new"
+install -m 0755 "$src/verify" "$stage/lib/systemd/system-shutdown/verify"
+chroot "$stage" /bin/busybox sh -n /shutdown.new
+chroot "$stage" /bin/busybox sh -n /lib/systemd/system-shutdown/verify
+# Atomic publication. Never replace a populated initramfs.
+mv -T "$stage/shutdown.new" "$stage/shutdown"
+trap - EXIT
