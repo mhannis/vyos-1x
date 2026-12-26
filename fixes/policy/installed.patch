@@ -1,0 +1,439 @@
+--- a/usr/libexec/vyos/conf_mode/vpp_nat_nat44.py
++++ b/usr/libexec/vyos/conf_mode/vpp_nat_nat44.py
+@@ -70,6 +70,7 @@
+ 
+     if not config:
+         config['remove'] = True
++        config['effective'] = effective_config or {}
+         return config
+ 
+     # Get default values which we need to conditionally update into the
+@@ -168,6 +169,19 @@
+             f'Both inside and outside interfaces must be configured. Please add: {", ".join(missing_keys)}'
+         )
+ 
++    cfg = config['interface']
++    if 'output_feature' in cfg and len(cfg['outside']) != 1:
++        raise ConfigError('Output NAT requires exactly one outside interface')
++    if 'block_source' in cfg:
++        if 'output_feature' not in cfg:
++            raise ConfigError('Original source protection requires output NAT')
++        try:
++            host = ipaddress.IPv4Address(cfg['block_source'])
++        except ValueError as error:
++            raise ConfigError('Source protection requires an IPv4 address') from error
++        if host.is_loopback or host.is_multicast or host.is_reserved or int(host) < 1 << 24:
++            raise ConfigError('Source protection requires a unicast IPv4 address')
++
+     verify_nat_interfaces(config, 'cgnat')
+ 
+     vpp = VPPControl()
+@@ -211,13 +225,12 @@
+                     raise ConfigError(
+                         f'{interface} must be a VPP interface for "address-pool translation interface"'
+                     )
+-                address_info = get_interface_address(interface).get('addr_info')
+-                if not address_info:
+-                    raise ConfigError(
+-                        f'{interface} should have an address to be used for "address-pool translation interface"'
+-                    )
+-                iface_address = address_info[0].get('local')
+-                addresses_translation.append(iface_address)
++                # A DHCP interface can be unnumbered until after commit.
++                index = vpp.get_sw_if_index(vpp_iface_name_transform(interface))
++                if index is None:
++                    raise ConfigError(f'Unknown translation interface {interface}')
++                for entry in vpp.api.ip_address_dump(sw_if_index=index, is_ipv6=False):
++                    addresses_translation.append(str(entry.prefix.ip))
+ 
+         if 'twice_nat' in address_pool:
+             if not address_pool['twice_nat'].get('address') and not address_pool[
+@@ -250,7 +263,13 @@
+                 addresses_twice_nat.append(iface_address)
+ 
+     if 'static' in config:
+-        addresses_with_ports = set()
++        # Reserve each currently bound address as well as the interface key.
++        resolved = {}
++        for outside in config['interface']['outside']:
++            index = vpp.get_sw_if_index(vpp_iface_name_transform(outside))
++            resolved[outside] = {str(r.prefix.ip) for r in
++                                 vpp.api.ip_address_dump(sw_if_index=index, is_ipv6=False)}
++        mappings_with_ports = set()
+         addresses_without_ports = set()
+         local_addresses = set()
+ 
+@@ -260,8 +279,19 @@
+             if not rule_config.get('local', {}).get('address'):
+                 raise ConfigError(f'{error_msg} local settings require address')
+ 
+-            if not rule_config.get('external', {}).get('address'):
+-                raise ConfigError(f'{error_msg} external settings require address')
++            external = rule_config.get('external', {})
++            interface = external.get('interface')
++            if bool(external.get('address')) == bool(interface):
++                raise ConfigError(f'{error_msg} choose one external address or interface')
++            if interface:
++                if interface not in config['interface']['outside']:
++                    raise ConfigError(f'{error_msg} external interface must be outside')
++                if interface not in config.get('address_pool', {}).get('translation', {}).get('interface', []):
++                    raise ConfigError(f'{error_msg} bind the translation pool to the same interface')
++                if rule_config.get('protocol') not in ('tcp', 'udp'):
++                    raise ConfigError(f'{error_msg} interface binding requires TCP or UDP')
++                if any(k in rule_config.get('options', {}) for k in ('twice_nat', 'self_twice_nat', 'twice_nat_address')):
++                    raise ConfigError(f'{error_msg} interface binding does not support twice NAT')
+ 
+             has_local_port = 'port' in rule_config.get('local', {})
+             has_external_port = 'port' in rule_config.get('external', {})
+@@ -278,24 +308,22 @@
+                     f'{error_msg} protocol and ports must either both be specified or both omitted'
+                 )
+ 
+-            ext_address = rule_config['external']['address']
++            ext_address = external.get('address') or ('interface', interface)
+             port = rule_config['external'].get('port')
+             local_address = rule_config['local']['address']
+ 
+-            if port:
+-                pair = (ext_address, port)
+-                if (
+-                    pair in addresses_with_ports
+-                    or ext_address in addresses_without_ports
+-                ):
+-                    raise ConfigError(
+-                        f'{error_msg} external address/port is already in use!'
+-                    )
+-                addresses_with_ports.add(pair)
++            if has_external_port:
++                for address in {ext_address} | resolved.get(interface, set()):
++                    mapping = (address, int(port), rule_config['protocol'])
++                    if mapping in mappings_with_ports or address in addresses_without_ports:
++                        raise ConfigError(
++                            f'{error_msg} external address/port is already in use!'
++                        )
++                    mappings_with_ports.add(mapping)
+ 
+             else:
+                 if ext_address in addresses_without_ports or any(
+-                    addr == ext_address for addr, _ in addresses_with_ports
++                    addr == ext_address for addr, _, _ in mappings_with_ports
+                 ):
+                     raise ConfigError(
+                         f'{error_msg} external address is already in use!'
+@@ -370,28 +398,56 @@
+     pass
+ 
+ 
++def source_guard(n, outside, source):
++    name = vpp_iface_name_transform(outside)
++    if not all(c.isalnum() or c in '._-/' for c in name):
++        raise ConfigError('Invalid outside interface name')
++    reply = n.vpp.cli_cmd(f'set nat44 source-guard {name} {source}')
++    if reply.retval or reply.reply.strip() != 'guard applied':
++        raise ConfigError('Could not change the pre-NAT source guard')
++
++
++def output_nat(n, outside, enable):
++    name = vpp_iface_name_transform(outside)
++    index = n.vpp.get_sw_if_index(name)
++    if index is None:
++        raise ConfigError(f'Unknown outside interface {outside}')
++    result = n.vpp.api.nat44_ed_add_del_output_interface(
++        sw_if_index=index, is_add=enable
++    )
++    if result.retval:
++        raise ConfigError(f'Output NAT change failed ({result.retval})')
++
++
+ def apply(config):
+     if 'remove_vpp' in config:
+         return None
+ 
+     n = Nat44()
+ 
++    old = config.get('effective', {}).get('interface', {})
++    new = config.get('interface', {})
++    old_out = old['outside'][0] if 'output_feature' in old else None
++    new_out = new['outside'][0] if 'output_feature' in new else None
+     if 'remove' in config:
+         n.disable_nat44_ed()
++        if old_out and 'block_source' in old:
++            source_guard(n, old_out, 'clear')
+         return None
+ 
++    if new_out and 'block_source' in new:
++        source_guard(n, new_out, new['block_source'])
+     if 'effective' in config:
+-        remove_config = config.get('effective')
+-        # Delete inside interfaces
+-        for interface in remove_config['interface']['inside']:
+-            if interface not in config.get('interface', {}).get('inside', []):
+-                vpp_iface_name = vpp_iface_name_transform(interface)
+-                n.delete_nat44_interface_inside(vpp_iface_name)
+-        # Delete outside interfaces
+-        for interface in remove_config['interface']['outside']:
+-            if interface not in config.get('interface', {}).get('outside', []):
+-                vpp_iface_name = vpp_iface_name_transform(interface)
+-                n.delete_nat44_interface_outside(vpp_iface_name)
++        remove_config = config['effective']
++        if old_out and old_out != new_out:
++            output_nat(n, old_out, False)
++        if not old_out:
++            for interface in old.get('inside', []):
++                if new_out or interface not in new.get('inside', []):
++                    n.delete_nat44_interface_inside(vpp_iface_name_transform(interface))
++            for interface in old.get('outside', []):
++                if new_out or interface not in new.get('outside', []):
++                    n.delete_nat44_interface_outside(vpp_iface_name_transform(interface))
+         # Delete address pool
+         address_pool = config.get('address_pool', {})
+         for address in (
+@@ -409,7 +465,7 @@
+             if interface not in address_pool.get('translation', {}).get(
+                 'interface', []
+             ):
+-                n.delete_nat44_interface_address(interface, twice_nat=False)
++                n.delete_nat44_interface_address(vpp_iface_name_transform(interface), twice_nat=False)
+         for address in (
+             remove_config.get('address_pool', {})
+             .get('twice_nat', {})
+@@ -430,7 +486,8 @@
+                 rule_config = remove_config['static']['rule'][rule]
+                 n.delete_nat44_static_mapping(
+                     local_ip=rule_config.get('local').get('address'),
+-                    external_ip=rule_config.get('external', {}).get('address', ''),
++                    external_ip=rule_config['external'].get('address', '0.0.0.0'),
++                    external_interface=rule_config['external'].get('interface'),
+                     local_port=int(rule_config.get('local', {}).get('port', 0)),
+                     external_port=int(rule_config.get('external', {}).get('port', 0)),
+                     protocol=protocol_map[rule_config.get('protocol', 'all')],
+@@ -459,14 +516,14 @@
+     enable_forwarding = not bool(config.get('address_pool', {}).get('translation'))
+     n.enable_disable_nat44_forwarding(enable_forwarding)
+ 
+-    # Add inside interfaces
+-    for interface in config['interface']['inside']:
+-        vpp_iface_name = vpp_iface_name_transform(interface)
+-        n.add_nat44_interface_inside(vpp_iface_name)
+-    # Add outside interfaces
+-    for interface in config['interface']['outside']:
+-        vpp_iface_name = vpp_iface_name_transform(interface)
+-        n.add_nat44_interface_outside(vpp_iface_name)
++    if new_out:
++        if old_out != new_out:
++            output_nat(n, new_out, True)
++    else:
++        for interface in new['inside']:
++            n.add_nat44_interface_inside(vpp_iface_name_transform(interface))
++        for interface in new['outside']:
++            n.add_nat44_interface_outside(vpp_iface_name_transform(interface))
+     # Add translation pool
+     for address in (
+         config.get('address_pool', {}).get('translation', {}).get('address', [])
+@@ -475,7 +532,7 @@
+     for interface in (
+         config.get('address_pool', {}).get('translation', {}).get('interface', [])
+     ):
+-        n.add_nat44_interface_address(interface, twice_nat=False)
++        n.add_nat44_interface_address(vpp_iface_name_transform(interface), twice_nat=False)
+     for address in (
+         config.get('address_pool', {}).get('twice_nat', {}).get('address', [])
+     ):
+@@ -490,7 +547,8 @@
+             rule_config = config['static']['rule'][rule]
+             n.add_nat44_static_mapping(
+                 local_ip=rule_config.get('local').get('address'),
+-                external_ip=rule_config.get('external', {}).get('address', ''),
++                external_ip=rule_config['external'].get('address', '0.0.0.0'),
++                external_interface=rule_config['external'].get('interface'),
+                 local_port=int(rule_config.get('local', {}).get('port', 0)),
+                 external_port=int(rule_config.get('external', {}).get('port', 0)),
+                 protocol=protocol_map[rule_config.get('protocol', 'all')],
+@@ -519,6 +577,9 @@
+     if 'session_limit' in config:
+         n.set_nat44_session_limit(int(config['session_limit']))
+ 
++    if old_out and 'block_source' in old and (old_out != new_out or 'block_source' not in new):
++        source_guard(n, old_out, 'clear')
++
+ 
+ if __name__ == '__main__':
+     try:
+--- a/usr/lib/python3/dist-packages/vyos/vpp/nat/nat44.py
++++ b/usr/lib/python3/dist-packages/vyos/vpp/nat/nat44.py
+@@ -15,6 +15,8 @@
+ # with this program; if not, write to the Free Software Foundation, Inc.,
+ # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ 
++from vyos import ConfigError
++from vyos.vpp.utils import vpp_iface_name_transform
+ from vyos.vpp import VPPControl
+ 
+ 
+@@ -142,13 +144,20 @@
+         self_twice_nat,
+         out2in,
+         pool_ip,
++        external_interface=None,
+     ):
+         """Add NAT44 static mapping"""
+         flags = NAT_IS_ADDR_ONLY if not (protocol or local_port) else NAT_IS_NONE
+         flags |= NAT_IS_TWICE_NAT if twice_nat else 0
+         flags |= NAT_IS_SELF_TWICE_NAT if self_twice_nat else 0
+         flags |= NAT_IS_OUT2IN_ONLY if out2in else 0
+-        self.vpp.api.nat44_add_del_static_mapping_v2(
++        index = NO_INTERFACE
++        if external_interface:
++            index = self.vpp.get_sw_if_index(vpp_iface_name_transform(external_interface))
++            if index is None:
++                raise ConfigError('Unknown NAT44 external interface')
++        result = self.vpp.api.nat44_add_del_static_mapping_v2(
++            external_sw_if_index=index,
+             local_ip_address=local_ip,
+             external_ip_address=external_ip,
+             protocol=protocol,
+@@ -159,6 +168,8 @@
+             flags=flags,
+             is_add=True,
+         )
++        if result.retval:
++            raise ConfigError(f'NAT44 static mapping failed ({result.retval})')
+ 
+     def delete_nat44_static_mapping(
+         self,
+@@ -171,13 +182,20 @@
+         self_twice_nat,
+         out2in,
+         pool_ip,
++        external_interface=None,
+     ):
+         """Delete NAT44 static mapping"""
+         flags = NAT_IS_ADDR_ONLY if not (protocol or local_port) else NAT_IS_NONE
+         flags |= NAT_IS_TWICE_NAT if twice_nat else 0
+         flags |= NAT_IS_SELF_TWICE_NAT if self_twice_nat else 0
+         flags |= NAT_IS_OUT2IN_ONLY if out2in else 0
+-        self.vpp.api.nat44_add_del_static_mapping_v2(
++        index = NO_INTERFACE
++        if external_interface:
++            index = self.vpp.get_sw_if_index(vpp_iface_name_transform(external_interface))
++            if index is None:
++                raise ConfigError('Unknown NAT44 external interface')
++        result = self.vpp.api.nat44_add_del_static_mapping_v2(
++            external_sw_if_index=index,
+             local_ip_address=local_ip,
+             external_ip_address=external_ip,
+             protocol=protocol,
+@@ -188,6 +206,8 @@
+             flags=flags,
+             is_add=False,
+         )
++        if result.retval:
++            raise ConfigError(f'NAT44 static mapping failed ({result.retval})')
+ 
+     def add_nat44_identity_mapping(self, ip_address, protocol, port, interface):
+         """Add NAT44 identity mapping"""
+--- a/usr/libexec/vyos/conf_mode/vpp_acl.py
++++ b/usr/libexec/vyos/conf_mode/vpp_acl.py
+@@ -43,6 +43,7 @@
+ # ACL action flags
+ action_map = {
+     'deny': 0,
++    'reject': 0,
+     'permit': 1,
+     'permit-reflect': 2,
+ }
+@@ -236,7 +237,7 @@
+         for acl_name, acl_config in acl.get('tag_name').items():
+             for rule, rule_config in acl_config.get('rule').items():
+                 err_msg = (
+-                    f'Configuration error for {acl_type} ACL {acl_name} in rule {rule}:'
++                    f'Configuration error for IP ACL {acl_name} in rule {rule}:'
+                 )
+ 
+                 # verify IPv4 and IPv6 address family
+@@ -256,6 +257,14 @@
+                         raise ConfigError(
+                             f'{err_msg} both source and destination prefixes must be defined for IPv6'
+                         )
++
++                if rule_config['action'] == 'reject' or 'log' in rule_config:
++                    if any(prefix and prefix.version != 4 for prefix in (src, dst)):
++                        raise ConfigError(f'{err_msg} reject and log require IPv4')
++                    for iface in acl.get('interface', {}).values():
++                        tags = iface.get('output', {}).get('acl_tag', {}).values()
++                        if any(t.get('tag_name') == acl_name for t in tags):
++                            raise ConfigError(f'{err_msg} reject and log require input')
+ 
+                 # verify protocol
+                 protocol = rule_config.get('protocol')
+@@ -391,6 +400,19 @@
+             config_ip.get('tag_name').get(acl_name).get('rule')
+         )
+         acl.add_replace_acl(acl_name, rules)
++        index = None
++        for position, (number, rule) in enumerate(config_ip['tag_name'][acl_name]['rule'].items()):
++            reject = int(rule['action'] == 'reject')
++            log = int('log' in rule)
++            if reject or log:
++                if index is None:
++                    index = acl.get_acl_index_by_tag(acl_name)
++                reply = acl.vpp.cli_cmd(
++                    f'set acl-plugin policy acl {int(index)} position {position} '
++                    f'id {int(number)} reject {reject} log {log}'
++                )
++                if reply.retval or reply.reply.strip() != 'policy applied':
++                    raise ConfigError(f'Failed to install ACL policy {acl_name} rule {number}')
+ 
+     for iface, iface_config in config_ip.get('interface', {}).items():
+         input_tags = [
+--- a/usr/lib/python3/dist-packages/vyos/vpp/acl/acl.py
++++ b/usr/lib/python3/dist-packages/vyos/vpp/acl/acl.py
+@@ -36,12 +36,16 @@
+ 
+     def add_replace_acl(self, tag, rules):
+         """Add new ACL or replace existing one"""
+-        self.vpp.api.acl_add_replace(
++        result = self.vpp.api.acl_add_replace(
+             tag=tag,
+             acl_index=self.get_acl_index_by_tag(tag),
+             count=len(rules),
+             r=rules,
+         )
++
++        if result.retval:
++            from vyos import ConfigError
++            raise ConfigError(f'ACL replacement failed ({result.retval})')
+ 
+     def delete_acl(self, tag):
+         """Delete existing ACL"""
+--- a/opt/vyatta/share/vyatta-cfg/templates/vpp/acl/ip/tag-name/node.tag/rule/node.tag/action/node.def
++++ b/opt/vyatta/share/vyatta-cfg/templates/vpp/acl/ip/tag-name/node.tag/rule/node.tag/action/node.def
+@@ -3,5 +3,6 @@
+ val_help: permit; Permit matching traffic
+ val_help: deny; Deny matching traffic
+ val_help: permit-reflect; Permit the matching outbound traffic and allow the reverse traffic
+-allowed: echo "permit deny permit-reflect"
+-syntax:expression: exec "${vyos_libexec_dir}/validate-value --regex \'(permit|deny|permit-reflect)\'   --value \'$VAR(@)\'"; "Invalid value"
++val_help: reject; Reject directly attached IPv4 TCP or UDP clients, drop other matches
++allowed: echo "permit deny permit-reflect reject"
++syntax:expression: exec "${vyos_libexec_dir}/validate-value --regex \'(permit|deny|permit-reflect|reject)\'   --value \'$VAR(@)\'"; "Invalid value"
+--- /dev/null
++++ b/opt/vyatta/share/vyatta-cfg/templates/vpp/acl/ip/tag-name/node.tag/rule/node.tag/log/node.def
+@@ -0,0 +1 @@
++help: Log IPv4 input matches to local syslog at a bounded rate
+--- /dev/null
++++ b/opt/vyatta/share/vyatta-cfg/templates/vpp/nat/nat44/static/rule/node.tag/external/interface/node.def
+@@ -0,0 +1,3 @@
++type: txt
++help: Bind TCP or UDP mapping to the outside interface address
++allowed: sh -c "${vyos_completion_dir}/list_interfaces"
+--- /dev/null
++++ b/opt/vyatta/share/vyatta-cfg/templates/vpp/nat/nat44/interface/output-feature/node.def
+@@ -0,0 +1 @@
++help: Translate on outside egress after IPv4 routing
+--- /dev/null
++++ b/opt/vyatta/share/vyatta-cfg/templates/vpp/nat/nat44/interface/block-source/node.def
+@@ -0,0 +1,3 @@
++type: txt
++help: Block an original IPv4 source before WAN translation
++val_help: ipv4; Protected client address

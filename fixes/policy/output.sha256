@@ -1,0 +1,9 @@
+07ab79cac9023748efc81c50703393fd66db652ab09ddd767efb137f8da50d3a  opt/vyatta/share/vyatta-cfg/templates/vpp/acl/ip/tag-name/node.tag/rule/node.tag/action/node.def
+ccbbd11754cd110193b47d417042de526b4cf48d30fc03cde2e62b2faa1d973a  opt/vyatta/share/vyatta-cfg/templates/vpp/acl/ip/tag-name/node.tag/rule/node.tag/log/node.def
+74a5ebd8535bab9163cdcfbf489cbed83902978a7f300f3834106a7be9f03c73  opt/vyatta/share/vyatta-cfg/templates/vpp/nat/nat44/interface/block-source/node.def
+f9fe2b87fe84f5035e7f189f9344ce6d497a3657c48c351c3f251999e9591390  opt/vyatta/share/vyatta-cfg/templates/vpp/nat/nat44/interface/output-feature/node.def
+6dd5ffbb5e29140afb63106d66d45a6e2c0ec23dba661783e57db63c2ed2c867  opt/vyatta/share/vyatta-cfg/templates/vpp/nat/nat44/static/rule/node.tag/external/interface/node.def
+41af06ab4ec3348e72a1758e7adec0c59fbb2d812da8c56156a8b4fa4ad7ac98  usr/lib/python3/dist-packages/vyos/vpp/acl/acl.py
+e59fd4f9fc20f9048aab14f8cc1b0264616ae1ee4768087bea9610e0765cae2b  usr/lib/python3/dist-packages/vyos/vpp/nat/nat44.py
+d4fa4b736b80019a4d8c60801bc45a224dc0d3f7ee3df327ac56d8ba04a97029  usr/libexec/vyos/conf_mode/vpp_acl.py
+d66e2915c22d1a1220b754e70951d3938f0215cf52c172b7a2367059eda972e1  usr/libexec/vyos/conf_mode/vpp_nat_nat44.py
