@@ -1,0 +1,37 @@
+--- a/usr/libexec/vyos/conf_mode/vpp_nat_nat44.py
++++ b/usr/libexec/vyos/conf_mode/vpp_nat_nat44.py
+@@ -250,7 +250,7 @@
+                 addresses_twice_nat.append(iface_address)
+ 
+     if 'static' in config:
+-        addresses_with_ports = set()
++        mappings_with_ports = set()
+         addresses_without_ports = set()
+         local_addresses = set()
+ 
+@@ -282,20 +282,20 @@
+             port = rule_config['external'].get('port')
+             local_address = rule_config['local']['address']
+ 
+-            if port:
+-                pair = (ext_address, port)
++            if has_external_port:
++                mapping = (ext_address, int(port), rule_config['protocol'])
+                 if (
+-                    pair in addresses_with_ports
++                    mapping in mappings_with_ports
+                     or ext_address in addresses_without_ports
+                 ):
+                     raise ConfigError(
+                         f'{error_msg} external address/port is already in use!'
+                     )
+-                addresses_with_ports.add(pair)
++                mappings_with_ports.add(mapping)
+ 
+             else:
+                 if ext_address in addresses_without_ports or any(
+-                    addr == ext_address for addr, _ in addresses_with_ports
++                    addr == ext_address for addr, _, _ in mappings_with_ports
+                 ):
+                     raise ConfigError(
+                         f'{error_msg} external address is already in use!'

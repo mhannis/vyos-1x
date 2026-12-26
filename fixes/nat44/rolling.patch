@@ -1,0 +1,88 @@
+diff --git a/smoketest/scripts/cli/test_vpp.py b/smoketest/scripts/cli/test_vpp.py
+index 15f6b53..809b21b 100755
+--- a/smoketest/scripts/cli/test_vpp.py
++++ b/smoketest/scripts/cli/test_vpp.py
+@@ -1507,6 +1507,44 @@ def test_14_vpp_nat44(self):
+         out = vpp.api.nat44_show_running_config().forwarding_enabled
+         self.assertTrue(out)
+ 
++    def test_14_vpp_nat44_shared_port(self):
++        nat = base_path + ['nat', 'nat44']
++        static = nat + ['static', 'rule']
++        self.cli_set(base_path + ['settings', 'interface', 'eth0'])
++        self.cli_set(nat + ['interface', 'inside', 'eth1'])
++        self.cli_set(nat + ['interface', 'outside', 'eth0'])
++
++        for number, protocol in [('10', 'tcp'), ('20', 'udp')]:
++            rule = static + [number]
++            self.cli_set(rule + ['external', 'address', '192.0.2.55'])
++            self.cli_set(rule + ['external', 'port', '8443'])
++            self.cli_set(rule + ['local', 'address', '100.64.0.55'])
++            self.cli_set(rule + ['local', 'port', '443'])
++            self.cli_set(rule + ['protocol', protocol])
++        self.cli_commit()
++
++        mapping = 'local 100.64.0.55:443 external 192.0.2.55:8443'
++        _, out = rc_cmd('sudo vppctl show nat44 static mappings')
++        self.assertIn(f'TCP {mapping}', out)
++        self.assertIn(f'UDP {mapping}', out)
++
++        self.cli_set(static + ['20', 'protocol', 'tcp'])
++        with self.assertRaises(ConfigSessionError):
++            self.cli_commit()
++        self.cli_set(static + ['20', 'protocol', 'udp'])
++
++        self.cli_set(static + ['30', 'external', 'address', '192.0.2.55'])
++        self.cli_set(static + ['30', 'local', 'address', '100.64.0.56'])
++        with self.assertRaises(ConfigSessionError):
++            self.cli_commit()
++        self.cli_delete(static + ['30'])
++
++        self.cli_delete(static + ['10'])
++        self.cli_commit()
++        _, out = rc_cmd('sudo vppctl show nat44 static mappings')
++        self.assertNotIn(f'TCP {mapping}', out)
++        self.assertIn(f'UDP {mapping}', out)
++
+     def test_15_1_vpp_sflow(self):
+         base_sflow = ['system', 'sflow']
+         sampling_rate = '1500'
+diff --git a/src/conf_mode/vpp_nat_nat44.py b/src/conf_mode/vpp_nat_nat44.py
+index 07b56ab..21e71e8 100644
+--- a/src/conf_mode/vpp_nat_nat44.py
++++ b/src/conf_mode/vpp_nat_nat44.py
+@@ -250,7 +250,7 @@ def verify(config):
+                 addresses_twice_nat.append(iface_address)
+ 
+     if 'static' in config:
+-        addresses_with_ports = set()
++        mappings_with_ports = set()
+         addresses_without_ports = set()
+         local_addresses = set()
+ 
+@@ -282,20 +282,20 @@ def verify(config):
+             port = rule_config['external'].get('port')
+             local_address = rule_config['local']['address']
+ 
+-            if port:
+-                pair = (ext_address, port)
++            if has_external_port:
++                mapping = (ext_address, int(port), rule_config['protocol'])
+                 if (
+-                    pair in addresses_with_ports
++                    mapping in mappings_with_ports
+                     or ext_address in addresses_without_ports
+                 ):
+                     raise ConfigError(
+                         f'{error_msg} external address/port is already in use!'
+                     )
+-                addresses_with_ports.add(pair)
++                mappings_with_ports.add(mapping)
+ 
+             else:
+                 if ext_address in addresses_without_ports or any(
+-                    addr == ext_address for addr, _ in addresses_with_ports
++                    addr == ext_address for addr, _, _ in mappings_with_ports
+                 ):
+                     raise ConfigError(
+                         f'{error_msg} external address is already in use!'
